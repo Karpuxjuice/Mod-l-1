@@ -7,6 +7,9 @@ Bitlis ili ve ilçelerindeki köy/merkez yerleşimlerinin yol durumlarını, has
 - **İnteraktif Harita (Leaflet + OpenStreetMap):** API anahtarı gerektirmeyen koyu/açık harita temaları ve OSRM tabanlı gerçek yol çizimi (düz çizgi fallback destekli).
 - **Canlı Hastane Erişim & İzole Köy Analizi:** `kapali` yolları devre dışı bırakıp `riskli` yolları geçilebilir sayarak hiçbir hastaneye ulaşımı kalmayan köyleri ve toplam nüfusu anlık hesaplar.
 - **En Kısa Hastane Rotası (Dijkstra):** Seçilen herhangi bir köyden en yakın hastaneye (tüm ilçe merkezleri hastanelidir) km bazlı en kısa açık/riskli rotayı haritada vurgular.
+- **Araç Duyarlı Acil Sevk Planı:** 4x4 ambulans/standart araç profili ve en hızlı/en güvenli önceliğiyle rota karşılaştırır; alternatif rota, yaklaşık süre-yakıt tahmini ve riskli/kapalı kesim gerekçesi verir. Tahmin varsayımları arayüzde açıkça belirtilir.
+- **Kalkış Saati Karşılaştırma:** 05:00, 06:00 ve 07:00 gibi saatleri yan yana kıyaslar; tahmini varış saatini ve gece yarısını aşan varışları gösterir. Saat bazlı yol kapanış takvimi yoksa geçerli yol durumu sabit varsayılır.
+- **JSON Sevk API'si:** Sevk ve saat senaryoları harici raporlama/entegrasyon için JSON olarak sunulur.
 - **Tek Nokta Arıza / Kritik Yol Analizi:** Açık veya riskli bir yolun daha kapanması halinde yeni izole olacak köyleri ve etkilenecek nüfusu simüle eder.
 - **S1 Senaryo Yönetimi:** Tek tıkla `S1_kapatma_listesi.json` dosyasını uygulama ve `yollar.json` varsayılan durumuna sıfırlama.
 - **Hata Yönetimi & Denetim Kaydı (Audit Log):** Geçersiz durum güncellemelerinde `400 Bad Request`, bulunamayan kayıtlarda `404 Not Found` döner; tüm yol durumu değişiklikleri SQLite üzerinde geçmişe kaydedilir.
@@ -38,6 +41,7 @@ Uygulama çalıştıktan sonra tarayıcıda aşağıdaki adresi açın:
 | `yerlesimler.json` | Bitlis ilçe merkezleri ve köylerin koordinat, rakım, nüfus ve hastane bilgileri |
 | `yollar.json` | Yolların başlangıç/bitiş noktaları, uzunluk, tip, rakım ve durum (`acik`/`riskli`/`kapali`) bilgileri |
 | `S1_kapatma_listesi.json` | Bitlis Valiliği AKOM Fırtına Uyarısı No: 2027/03 kapsamında kapatılan yollar listesi |
+| `tests/test_dispatch_planner.py` | Acil sevk motoru için otomatik birim testleri |
 | `kis_kalkani.db` | Uygulama ilk çalıştırıldığında otomatik oluşturulan SQLite veritabanı |
 
 ## API Uç Noktaları
@@ -49,6 +53,8 @@ Uygulama çalıştıktan sonra tarayıcıda aşağıdaki adresi açın:
 - `GET /api/gecmis` — Yol durumu değişiklik kayıtlarını listeler
 - `GET /api/analiz/hastane-erisim` — İzole köyler, toplam izole nüfus ve kritik yol analizi
 - `GET /api/analiz/rota/{yerlesim_id}` — Seçilen yerleşimden en yakın hastaneye en kısa rota
+- `GET /api/operasyon/sevk/{yerlesim_id}?vehicle=4x4&strategy=fastest` — Araç/öncelik duyarlı sevk planı (`vehicle=4x4|standart`, `strategy=fastest|guvenli`)
+- `GET /api/operasyon/sevk-karsilastir/{yerlesim_id}?departures=05:00,06:00,07:00` — Saat senaryoları ve tahmini varışlar
 - `POST /api/operasyon/s1-kapatma-uygula` — `S1_kapatma_listesi.json` kapanışlarını veritabanına aktarır
 - `POST /api/operasyon/s1-sifirla` — Yol durumlarını `yollar.json` dosyasına sıfırlar
 
@@ -61,3 +67,12 @@ Uygulama çalıştıktan sonra tarayıcıda aşağıdaki adresi açın:
   - **K05 Dereboyu** (520 kişi)
   - **K08 Sarıçiçek** (120 kişi)
 - **Toplam İzole Nüfus:** **915**
+
+## Otomatik Testler
+
+Proje klasöründe çalıştırın:
+```bash
+python -m unittest discover -s tests -v
+```
+
+Sevk tahminleri yaklaşık planlama değeridir; gerçek sürüş hızı, yakıt tüketimi ve saat bazlı yol değişiklikleri sahada/Valilik kararında teyit edilmelidir.

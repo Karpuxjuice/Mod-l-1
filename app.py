@@ -180,6 +180,165 @@ def hesapla_en_kisa_hastane_rotasi(baslangic_id: str, y_map: dict, yollar: list)
     return {"ulasim": False, "hedef": None, "mesafe_km": None, "yollar": [], "dugumler": []}
 
 
+SEVK_ARACLARI = {
+    "4x4": {"hiz_kmh": {"asfalt": 45, "stabilize": 25, "toprak": 15}, "yakit_l_km": 0.14},
+    "standart": {"hiz_kmh": {"asfalt": 50, "stabilize": 30, "toprak": 20}, "yakit_l_km": 0.09},
+}
+
+
+def _sevk_rotasi_bul(baslangic_id: str, hedefler: set, y_map: dict, yollar: list,
+                     arac: str, strateji: str) -> Optional[dict]:
+    """Planlama varsayımlarıyla en iyi rotayı bulur; kapalı yolları asla kullanmaz."""
+    import heapq
+
+    profil = SEVK_ARACLARI[arac]
+    komsular = {yerlesim_id: [] for yerlesim_id in y_map}
+    for yol in yollar:
+        if yol["durum"] == "kapali" or (arac == "standart" and yol["durum"] == "riskli"):
+            continue
+        a, b = yol["baslangic"], yol["bitis"]
+        if a not in komsular or b not in komsular:
+            continue
+        tip = yol.get("tip", "asfalt")
+        hiz = profil["hiz_kmh"].get(tip, profil["hiz_kmh"]["toprak"])
+        sure_dk = float(yol["uzunluk_km"]) / hiz * 60
+        if yol["durum"] == "riskli":
+            sure_dk *= 1.35
+        komsular[a].append((b, yol, sure_dk))
+        komsular[b].append((a, yol, sure_dk))
+
+    kuyruk = [(0.0, 0.0, 0.0, baslangic_id, (baslangic_id,), ())]
+    en_iyi = {}
+    while kuyruk:
+        puan, sure, mesafe, curr, dugumler, rota_yollari = heapq.heappop(kuyruk)
+        if curr in en_iyi and en_iyi[curr] <= puan:
+            continue
+        en_iyi[curr] = puan
+        if curr in hedefler:
+            yol_haritasi = {y["id"]: y for y in yollar}
+            risk_sayisi = sum(1 for yol_id in rota_yollari if yol_haritasi[yol_id]["durum"] == "riskli")
+            return {
+                "hedef": curr, "hedef_ad": y_map[curr]["ad"],
+                "dugumler": list(dugumler), "yollar": list(rota_yollari),
+                "mesafe_km": round(mesafe, 1), "sure_dk": round(sure),
+                "yakit_litre": round(mesafe * profil["yakit_l_km"], 2),
+                "riskli_yol_sayisi": risk_sayisi,
+                "riskli_yollar": [rid for rid in rota_yollari if yol_haritasi[rid]["durum"] == "riskli"],
+                "strateji": strateji,
+            }
+        for nxt, yol, edge_sure in komsular.get(curr, []):
+            if nxt in dugumler:
+                continue
+            edge_km = float(yol["uzunluk_km"])
+            risk_cezasi = (1200 if strateji == "guvenli" else 6) if yol["durum"] == "riskli" else 0
+            yeni_puan = puan + edge_sure + risk_cezasi
+            if nxt not in en_iyi or yeni_puan < en_iyi[nxt]:
+                heapq.heappush(kuyruk, (
+                    yeni_puan, sure + edge_sure, mesafe + edge_km, nxt,
+                    dugumler + (nxt,), rota_yollari + (yol["id"],),
+                ))
+    return None
+
+
+def hesapla_sevk_plani(baslangic_id: str, y_map: dict, yollar: list,
+                       vehicle: str = "4x4", strategy: str = "fastest") -> dict:
+    """Acil sevk rotası; süre ve yakıt değerleri yaklaşık planlama tahminidir."""
+    if vehicle not in SEVK_ARACLARI:
+        raise ValueError("Araç 4x4 veya standart olmalıdır")
+    if strategy not in {"fastest", "guvenli"}:
+        raise ValueError("Strateji fastest veya guvenli olmalıdır")
+    if baslangic_id not in y_map:
+        raise ValueError("Başlangıç yerleşimi bulunamadı")
+
+    hedefler = {
+        yerlesim_id for yerlesim_id, yerlesim in y_map.items()
+        if yerlesim.get("tur") == "merkez" or bool(yerlesim.get("hastane"))
+    }
+    if baslangic_id in hedefler:
+        rota = {
+            "hedef": baslangic_id, "hedef_ad": y_map[baslangic_id]["ad"],
+            "dugumler": [baslangic_id], "yollar": [], "mesafe_km": 0.0,
+            "sure_dk": 0, "yakit_litre": 0.0, "riskli_yol_sayisi": 0,
+            "strateji": strategy,
+        }
+        return {"ulasim": True, "arac": vehicle, "rota": rota, "alternatifler": [], "engel_nedenleri": []}
+
+    rota = _sevk_rotasi_bul(baslangic_id, hedefler, y_map, yollar, vehicle, strategy)
+    if not rota:
+        ulasilabilir = {baslangic_id}
+        degisti = True
+        while degisti:
+            degisti = False
+            for yol in yollar:
+                if yol["durum"] == "kapali" or (vehicle == "standart" and yol["durum"] == "riskli"):
+                    continue
+                a, b = yol["baslangic"], yol["bitis"]
+                if a in ulasilabilir and b not in ulasilabilir:
+                    ulasilabilir.add(b); degisti = True
+                elif b in ulasilabilir and a not in ulasilabilir:
+                    ulasilabilir.add(a); degisti = True
+        engeller = [
+            f"{y['id']} ({y['baslangic']} ↔ {y['bitis']}) kapalı"
+            for y in yollar if y["durum"] == "kapali"
+            and ((y["baslangic"] in ulasilabilir) != (y["bitis"] in ulasilabilir))
+        ]
+        return {"ulasim": False, "arac": vehicle, "rota": None, "alternatifler": [], "engel_nedenleri": engeller}
+
+    alternatifler = []
+    for alt_strateji in ("fastest", "guvenli"):
+        if alt_strateji == strategy:
+            continue
+        alt = _sevk_rotasi_bul(baslangic_id, hedefler, y_map, yollar, vehicle, alt_strateji)
+        if alt and alt["yollar"] != rota["yollar"] and all(a["yollar"] != alt["yollar"] for a in alternatifler):
+            alternatifler.append(alt)
+    return {
+        "ulasim": True, "arac": vehicle, "rota": rota,
+        "alternatifler": alternatifler, "engel_nedenleri": [],
+        "varsayimlar": {
+            "hiz": "Asfalt/stabilize/toprak için yaklaşık araç hızları; riskli kesimde %35 süre payı.",
+            "yakit": "4x4: 14 L/100 km, standart: 9 L/100 km; yakıt tahmini gerçek tüketim değildir.",
+        },
+    }
+
+
+def hesapla_sevk_senaryolari(baslangic_id: str, y_map: dict, yollar: list,
+                             departure_times: list[str], vehicle: str = "4x4",
+                             strategy: str = "fastest") -> dict:
+    """Aynı yol durumu anlık görüntüsüyle kalkış saatlerinin tahmini varışını kıyaslar."""
+    if not departure_times:
+        raise ValueError("En az bir kalkış saati girilmelidir")
+    senaryolar = []
+    for kalkis in departure_times:
+        try:
+            saat = datetime.strptime(kalkis, "%H:%M")
+        except ValueError as exc:
+            raise ValueError(f"Geçersiz kalkış saati: {kalkis}; SS:DD biçimini kullanın") from exc
+        if saat.strftime("%H:%M") != kalkis:
+            raise ValueError(f"Geçersiz kalkış saati: {kalkis}; SS:DD biçimini kullanın")
+        plan = hesapla_sevk_plani(baslangic_id, y_map, yollar, vehicle=vehicle, strategy=strategy)
+        if plan["ulasim"]:
+            arrival_minutes = saat.hour * 60 + saat.minute + plan["rota"]["sure_dk"]
+            arrival_day = arrival_minutes // (24 * 60)
+            arrival_minutes %= 24 * 60
+            varis_saati = f"{arrival_minutes // 60:02d}:{arrival_minutes % 60:02d}"
+        else:
+            arrival_day = None
+            varis_saati = None
+        senaryolar.append({
+            "kalkis_saati": kalkis,
+            "varis_saati": varis_saati,
+            "varis_gun_sapmasi": arrival_day,
+            "ulasim": plan["ulasim"],
+            "rota": plan["rota"],
+            "engel_nedenleri": plan["engel_nedenleri"],
+        })
+    return {
+        "yerlesim_id": baslangic_id, "arac": vehicle, "strateji": strategy,
+        "yol_durumu_varsayimi": "Tüm kalkış saatlerinde mevcut yol durumu sabit kabul edilir; saat bazlı kapanış takvimi tanımlı değildir.",
+        "senaryolar": senaryolar,
+    }
+
+
 def hesapla_hastane_erisim_analizi(conn: sqlite3.Connection) -> dict:
     yerlesimler = [dict(r) for r in conn.execute("SELECT * FROM yerlesimler").fetchall()]
     yollar = [dict(r) for r in conn.execute("SELECT * FROM yollar").fetchall()]
@@ -297,6 +456,46 @@ def get_en_kisa_rota(yerlesim_id: str):
         raise HTTPException(status_code=404, detail="Yerleşim bulunamadı")
 
     return hesapla_en_kisa_hastane_rotasi(yerlesim_id, y_map, yollar)
+
+
+@app.get("/api/operasyon/sevk/{yerlesim_id}")
+def get_sevk_plani(
+    yerlesim_id: str,
+    vehicle: str = Query("4x4", pattern="^(4x4|standart)$"),
+    strategy: str = Query("fastest", pattern="^(fastest|guvenli)$"),
+):
+    conn = get_db()
+    yerlesimler = [dict(r) for r in conn.execute("SELECT * FROM yerlesimler").fetchall()]
+    yollar = [dict(r) for r in conn.execute("SELECT * FROM yollar").fetchall()]
+    conn.close()
+
+    y_map = {y["id"]: y for y in yerlesimler}
+    if yerlesim_id not in y_map:
+        raise HTTPException(status_code=404, detail="Yerleşim bulunamadı")
+    return hesapla_sevk_plani(yerlesim_id, y_map, yollar, vehicle=vehicle, strategy=strategy)
+
+
+@app.get("/api/operasyon/sevk-karsilastir/{yerlesim_id}")
+def get_sevk_karsilastirma(
+    yerlesim_id: str,
+    departures: str = Query("05:00,06:00,07:00", min_length=5, max_length=80),
+    vehicle: str = Query("4x4", pattern="^(4x4|standart)$"),
+    strategy: str = Query("fastest", pattern="^(fastest|guvenli)$"),
+):
+    conn = get_db()
+    yerlesimler = [dict(r) for r in conn.execute("SELECT * FROM yerlesimler").fetchall()]
+    yollar = [dict(r) for r in conn.execute("SELECT * FROM yollar").fetchall()]
+    conn.close()
+    y_map = {y["id"]: y for y in yerlesimler}
+    if yerlesim_id not in y_map:
+        raise HTTPException(status_code=404, detail="Yerleşim bulunamadı")
+    try:
+        return hesapla_sevk_senaryolari(
+            yerlesim_id, y_map, yollar, [s.strip() for s in departures.split(",")],
+            vehicle=vehicle, strategy=strategy,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/operasyon/s1-kapatma-uygula")
@@ -701,7 +900,7 @@ def index():
 
     .tabs {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       gap: 6px;
       background: #0a101d;
       padding: 4px;
@@ -876,6 +1075,7 @@ def index():
       <button class="tab-btn" onclick="sekmeAc('yollar', this)">Yollar</button>
       <button class="tab-btn" onclick="sekmeAc('kritik', this)">Kritik Risk</button>
       <button class="tab-btn" onclick="sekmeAc('gecmis', this)">Geçmiş</button>
+      <button class="tab-btn" onclick="sekmeAc('sevk', this)">🚑 Sevk</button>
     </div>
 
     <!-- SEKME 1: YERLEŞİMLER -->
@@ -980,6 +1180,36 @@ def index():
         <div id="gecmisListe" class="list-scroll" style="max-height:360px;"></div>
       </div>
     </div>
+
+    <!-- SEKME 5: ACİL SEVK -->
+    <div id="tab-sevk" class="tab-pane">
+      <div class="box">
+        <h3>🚑 Araç Duyarlı Acil Sevk Planı</h3>
+        <div class="controls-row">
+          <select id="sevkKoy" aria-label="Başlangıç yerleşimi"></select>
+          <select id="sevkArac" aria-label="Araç tipi">
+            <option value="4x4">Ambulans 4x4</option>
+            <option value="standart">Standart araç</option>
+          </select>
+          <select id="sevkStrateji" aria-label="Rota önceliği">
+            <option value="fastest">Tahmini en hızlı</option>
+            <option value="guvenli">En güvenli</option>
+          </select>
+          <button class="primary" onclick="yukleSevkPlani()">Planı Hesapla</button>
+        </div>
+        <p style="font-size:11px;color:var(--muted);line-height:1.5;">
+          Kapalı yollar kullanılmaz. 4x4 riskli yolları kullanabilir; standart araç riskli yolları kullanmaz.
+          Süre/yakıt sayıları planlama tahminidir, saha teyidi gerekir.
+        </p>
+        <div id="sevkSonuc" class="detay-card">Başlangıç yerleşimini seçip planı hesaplayın.</div>
+        <h3 style="margin-top:14px">Kalkış Saati Senaryoları</h3>
+        <div class="controls-row">
+          <input id="sevkSaatleri" value="05:00,06:00,07:00" aria-label="Virgülle ayrılmış kalkış saatleri" />
+          <button class="ghost" onclick="karsilastirSevkSaatleri()">Saatleri Karşılaştır</button>
+        </div>
+        <div id="sevkSaatSonuc" class="detay-card">Saat bazlı varış tahminleri burada görünür.</div>
+      </div>
+    </div>
   </div>
 
   <div id="toast-container"></div>
@@ -1019,6 +1249,12 @@ def index():
       setTimeout(() => el.remove(), 3500);
     }
 
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, char => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      })[char]);
+    }
+
     function sekmeAc(ad, btn) {
       document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -1049,6 +1285,11 @@ def index():
       const yList = await yRes.json();
       tumYerlesimler = {};
       yList.forEach(y => tumYerlesimler[y.id] = y);
+      const sevkKoy = document.getElementById('sevkKoy');
+      sevkKoy.innerHTML = yList.filter(y => y.tur === 'koy').map(y =>
+        `<option value="${escapeHtml(y.id)}">${escapeHtml(y.id)} — ${escapeHtml(y.ad)}</option>`
+      ).join('');
+      if (yList.some(y => y.id === 'K08')) sevkKoy.value = 'K08';
 
       await yukleAnaliz();
       await yukleFiltreliYerlesimler();
@@ -1151,6 +1392,78 @@ def index():
         <span style="color:#94a3b8;">Bağlı Yollar:</span> ${yolAdlar}<br/>
         <span style="color:#94a3b8;">Komşular:</span> ${komsuAdlar}
       `;
+    }
+
+    async function yukleSevkPlani() {
+      const yerlesimId = document.getElementById('sevkKoy').value;
+      const arac = document.getElementById('sevkArac').value;
+      const strateji = document.getElementById('sevkStrateji').value;
+      const sonuc = document.getElementById('sevkSonuc');
+      sonuc.textContent = 'Sevk rotası hesaplanıyor...';
+      rotaGroup.clearLayers();
+      try {
+        const res = await fetch(`/api/operasyon/sevk/${encodeURIComponent(yerlesimId)}?vehicle=${encodeURIComponent(arac)}&strategy=${encodeURIComponent(strateji)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        if (!data.ulasim) {
+          const nedenler = data.engel_nedenleri.length
+            ? data.engel_nedenleri.map(escapeHtml).join('<br/>')
+            : 'Açık/riskli yol ağı üzerinden hastaneye bağlantı bulunamadı.';
+          sonuc.innerHTML = `<b style="color:#fca5a5">ULAŞILAMAZ</b><br/>${nedenler}`;
+          return;
+        }
+        const rotaKarti = (r, baslik) => {
+          const riskli = (r.riskli_yollar || []).length
+            ? `<br/><span style="color:#fbbf24">Riskli kesim: ${r.riskli_yollar.map(escapeHtml).join(', ')} — saha teyidi önerilir.</span>`
+            : '<br/><span style="color:#86efac">Rotada riskli yol yok.</span>';
+          return `<div class="detay-card"><b>${escapeHtml(baslik)}: ${escapeHtml(r.hedef_ad)}</b><br/>
+            ${r.mesafe_km} km • yaklaşık ${r.sure_dk} dk • yakıt ~${r.yakit_litre} L<br/>
+            Yollar: ${r.yollar.length ? r.yollar.map(escapeHtml).join(' → ') : 'Yol gerekmiyor'}${riskli}</div>`;
+        };
+        sonuc.innerHTML = rotaKarti(data.rota, 'Önerilen rota') +
+          (data.alternatifler || []).map((r, i) => rotaKarti(r, `Alternatif ${i + 1} (${r.strateji === 'guvenli' ? 'en güvenli' : 'en hızlı'})`)).join('') +
+          `<p style="font-size:10.5px;color:#94a3b8">Tahminler: ${escapeHtml(data.varsayimlar?.hiz || '')} ${escapeHtml(data.varsayimlar?.yakit || '')}</p>`;
+        for (let i = 0; i < data.rota.dugumler.length - 1; i++) {
+          const a = tumYerlesimler[data.rota.dugumler[i]];
+          const b = tumYerlesimler[data.rota.dugumler[i + 1]];
+          if (a && b) {
+            const pts = await getGercekYolNoktalari(a, b);
+            L.polyline(pts, { color: '#38bdf8', weight: 7, opacity: 0.95 }).addTo(rotaGroup);
+          }
+        }
+        const bounds = rotaGroup.getLayers().map(layer => layer.getBounds?.()).filter(Boolean);
+        if (bounds.length) map.fitBounds(bounds[0], { padding: [35, 35] });
+      } catch (e) {
+        sonuc.textContent = `Sevk planı alınamadı: ${e.message}`;
+        toast('Sevk planı alınamadı', 'err');
+      }
+    }
+
+    async function karsilastirSevkSaatleri() {
+      const yerlesimId = document.getElementById('sevkKoy').value;
+      const arac = document.getElementById('sevkArac').value;
+      const strateji = document.getElementById('sevkStrateji').value;
+      const departures = document.getElementById('sevkSaatleri').value.trim();
+      const sonuc = document.getElementById('sevkSaatSonuc');
+      sonuc.textContent = 'Kalkış saatleri karşılaştırılıyor...';
+      try {
+        const query = new URLSearchParams({ departures, vehicle: arac, strategy: strateji });
+        const res = await fetch(`/api/operasyon/sevk-karsilastir/${encodeURIComponent(yerlesimId)}?${query}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        sonuc.innerHTML = data.senaryolar.map(s => {
+          if (!s.ulasim) {
+            const neden = s.engel_nedenleri.length ? s.engel_nedenleri.map(escapeHtml).join(', ') : 'Açık rota yok';
+            return `<div class="row-item"><b>${escapeHtml(s.kalkis_saati)}</b> — ULAŞILAMAZ (${neden})</div>`;
+          }
+          const gun = s.varis_gun_sapmasi ? ' (ertesi gün)' : '';
+          const r = s.rota;
+          return `<div class="row-item"><span><b>${escapeHtml(s.kalkis_saati)} → ${escapeHtml(s.varis_saati)}${gun}</b><br/>${r.mesafe_km} km • ${r.sure_dk} dk • ${r.yakit_litre} L • ${r.yollar.map(escapeHtml).join(' → ') || 'Yol yok'}</span></div>`;
+        }).join('') + `<p style="font-size:10.5px;color:#94a3b8">${escapeHtml(data.yol_durumu_varsayimi)}</p>`;
+      } catch (e) {
+        sonuc.textContent = `Saat karşılaştırması alınamadı: ${e.message}`;
+        toast('Saat karşılaştırması alınamadı', 'err');
+      }
     }
 
     async function yukleFiltreliYollar() {
