@@ -1,0 +1,63 @@
+# Kış Kalkanı v3.0 — Bitlis AKOM Kriz & Operasyon Merkezi
+
+Bitlis ili ve ilçelerindeki köy/merkez yerleşimlerinin yol durumlarını, hastane erişim analizlerini ve fırtına kaynaklı kapanış senaryolarını (**S1 — Fırtına Uyarısı No: 2027/03**) yönetmek için geliştirilmiş gerçek zamanlı web uygulaması.
+
+## Özellikler
+
+- **İnteraktif Harita (Leaflet + OpenStreetMap):** API anahtarı gerektirmeyen koyu/açık harita temaları ve OSRM tabanlı gerçek yol çizimi (düz çizgi fallback destekli).
+- **Canlı Hastane Erişim & İzole Köy Analizi:** `kapali` yolları devre dışı bırakıp `riskli` yolları geçilebilir sayarak hiçbir hastaneye ulaşımı kalmayan köyleri ve toplam nüfusu anlık hesaplar.
+- **En Kısa Hastane Rotası (Dijkstra):** Seçilen herhangi bir köyden en yakın hastaneye (tüm ilçe merkezleri hastanelidir) km bazlı en kısa açık/riskli rotayı haritada vurgular.
+- **Tek Nokta Arıza / Kritik Yol Analizi:** Açık veya riskli bir yolun daha kapanması halinde yeni izole olacak köyleri ve etkilenecek nüfusu simüle eder.
+- **S1 Senaryo Yönetimi:** Tek tıkla `S1_kapatma_listesi.json` dosyasını uygulama ve `yollar.json` varsayılan durumuna sıfırlama.
+- **Hata Yönetimi & Denetim Kaydı (Audit Log):** Geçersiz durum güncellemelerinde `400 Bad Request`, bulunamayan kayıtlarda `404 Not Found` döner; tüm yol durumu değişiklikleri SQLite üzerinde geçmişe kaydedilir.
+
+## Kurulum ve Çalıştırma
+
+### Gereksinimler
+- Python 3.9+
+- Bağımlılıklar: `fastapi`, `uvicorn`, `pydantic`
+
+### Kurulum
+```bash
+pip install fastapi uvicorn pydantic
+```
+
+### Çalıştırma
+```bash
+python -m uvicorn app:app --reload
+```
+Uygulama çalıştıktan sonra tarayıcıda aşağıdaki adresi açın:
+- **Web Arayüzü:** `http://127.0.0.1:8000`
+- **API Dokümantasyonu (Swagger):** `http://127.0.0.1:8000/docs`
+
+## Dosya Yapısı
+
+| Dosya | Açıklama |
+| :--- | :--- |
+| `app.py` | FastAPI backend, SQLite veritabanı yönetimi, analiz algoritmaları ve web arayüzü |
+| `yerlesimler.json` | Bitlis ilçe merkezleri ve köylerin koordinat, rakım, nüfus ve hastane bilgileri |
+| `yollar.json` | Yolların başlangıç/bitiş noktaları, uzunluk, tip, rakım ve durum (`acik`/`riskli`/`kapali`) bilgileri |
+| `S1_kapatma_listesi.json` | Bitlis Valiliği AKOM Fırtına Uyarısı No: 2027/03 kapsamında kapatılan yollar listesi |
+| `kis_kalkani.db` | Uygulama ilk çalıştırıldığında otomatik oluşturulan SQLite veritabanı |
+
+## API Uç Noktaları
+
+- `GET /api/yerlesimler` — Yerleşimleri listeler (`ilce`, `sort_by`, `order` filtreleriyle)
+- `GET /api/yerlesimler/{yerlesim_id}` — Yerleşim detayı, bağlı yollar ve komşu yerleşimler
+- `GET /api/yollar` — Yolları listeler (`durum`, `tip`, `hava_bolgesi` filtreleriyle; geçersiz durumda `400`)
+- `PATCH /api/yollar/{yol_id}/durum` — Yol durumunu günceller ve geçmişe kaydeder (`acik`, `riskli`, `kapali`; geçersiz durumda `400`)
+- `GET /api/gecmis` — Yol durumu değişiklik kayıtlarını listeler
+- `GET /api/analiz/hastane-erisim` — İzole köyler, toplam izole nüfus ve kritik yol analizi
+- `GET /api/analiz/rota/{yerlesim_id}` — Seçilen yerleşimden en yakın hastaneye en kısa rota
+- `POST /api/operasyon/s1-kapatma-uygula` — `S1_kapatma_listesi.json` kapanışlarını veritabanına aktarır
+- `POST /api/operasyon/s1-sifirla` — Yol durumlarını `yollar.json` dosyasına sıfırlar
+
+## S1 — Fırtına Uyarısı Sonuçları
+
+- **Uygulanan Kapatma Listesi:** `Y08`, `Y11`, `Y14`, `Y19`, `Y20`, `Y22`, `Y27` *(önceden kapalı olan `Y12` ile toplam 8 kapalı yol; `Y16` riskli ve geçilebilir)*
+- **Hastaneye Ulaşımı Kalmayan Köyler:**
+  - **K03 Çatakbaşı** (180 kişi)
+  - **K04 Yaylakonak** (95 kişi)
+  - **K05 Dereboyu** (520 kişi)
+  - **K08 Sarıçiçek** (120 kişi)
+- **Toplam İzole Nüfus:** **915**
